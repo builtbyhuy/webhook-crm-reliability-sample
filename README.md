@@ -9,6 +9,20 @@ authenticate the exact webhook body, validate and normalize it, establish durabl
 event identity, classify simulated CRM responses, and leave an inspectable audit
 trail without contacting a network service.
 
+## Buyer, hard part, and operator recovery
+
+The intended reviewer is a SaaS or agency engineer, technical lead, or operations
+owner investigating duplicate records, lost events, retry storms, or invisible
+integration failures. Connecting two APIs is not the hard part. The hard part is
+proving who sent an event, deciding whether it is new or conflicting, preventing
+duplicate side effects across restarts, bounding retries, and giving an operator
+enough durable evidence to recover safely.
+
+An operator investigates the SQLite event and append-only audit rows, distinguishes
+`retry_exhausted` from permanent failure or payload conflict, corrects the upstream
+cause, and explicitly supplies `--replay-exhausted` for the original event. The
+sample never retries forever or silently changes an event identity.
+
 ## What it proves
 
 ```text
@@ -119,6 +133,13 @@ This is not a production connector. It has no HTTP client, queue, provider SDK,
 real CRM schema, timestamps or leases for distributed workers, database
 encryption, retention job, monitoring system, or secret manager. See
 [`docs/PRODUCTION_GAPS.md`](docs/PRODUCTION_GAPS.md) before adapting it.
+
+## Relevant next step
+
+Use this proof for a bounded **Integration Reliability Audit**: map one real
+event path, verify signature/idempotency/retry assumptions, reproduce one failure,
+and define the smallest safe fix. The next action is to provide one sanitized
+event contract and one observed failure mode—not production credentials.
 
 ## Truthful portfolio wording
 

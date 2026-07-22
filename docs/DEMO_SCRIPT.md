@@ -3,6 +3,46 @@
 These commands run entirely on local synthetic data. Start from the repository
 root. The secret and signature are public demo fixtures, not credentials.
 
+## 120-second recording cut
+
+### 0:00–0:15 — Business problem
+
+State that connecting two APIs is easy compared with preventing duplicate side
+effects, bounding transient failures, and leaving a recoverable audit trail.
+
+### 0:15–0:30 — Architecture in one view
+
+Show the README flow: raw body/signature → validation → deterministic identity →
+atomic SQLite claim → simulated CRM retry decision → audit/replay state.
+
+### 0:30–0:55 — Happy path and duplicate safety
+
+Run the same signed event twice against one temporary ledger. Show `would_write`
+followed by `duplicate_suppressed` from a separate process.
+
+### 0:55–1:20 — Failure and recovery
+
+Run `transient-always` with two attempts, show durable `retry_exhausted`, then
+use `--replay-exhausted` to demonstrate explicit operator authorization. Mention
+the deterministic 429 case and recorded `Retry-After` evidence.
+
+### 1:20–1:40 — Verification
+
+Run `python3 -m unittest discover -s tests -v`. Point out signature, conflict,
+500/429, restart, replay, redaction, SQLite-integrity, and no-socket tests.
+
+### 1:40–1:52 — Limitations
+
+State that the CRM, HTTP responses, and data are simulated; there is no queue,
+provider API, distributed lease, monitoring system, or production result.
+
+### 1:52–2:00 — Offer and CTA
+
+Offer a bounded Integration Reliability Audit and ask for one sanitized event
+contract plus one observed failure mode.
+
+## Command reference
+
 ## 1. Set the fixture values
 
 ```bash

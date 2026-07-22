@@ -2,6 +2,11 @@
 
 All notable changes to this independent technical sample are documented here.
 
+> **Release decision:** no tag or GitHub release has been created. `0.2.0` is an
+> unreleased draft-branch checkpoint. Tagging waits for PR review/merge and a
+> fresh setup plus public/default-branch inspection; the simulated CRM boundary
+> remains explicit after any release.
+
 ## 0.2.0 — 2026-07-22
 
 ### Added
