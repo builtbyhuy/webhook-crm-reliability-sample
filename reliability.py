@@ -1,9 +1,227 @@
 """Pure dry-run reliability boundary for a webhook-to-CRM workflow."""
 
+from contextlib import contextmanager
 from datetime import datetime
 import hashlib
+import hmac
 import json
-from typing import Any, Dict, List, MutableMapping
+from pathlib import Path
+import sqlite3
+from typing import Any, Dict, List, Optional
+
+
+BASE_BACKOFF_SECONDS = 1
+MAX_BACKOFF_SECONDS = 8
+MAX_RETRY_AFTER_SECONDS = 30
+REDACTED = "[REDACTED]"
+
+
+def _is_sensitive_audit_key(key: Any) -> bool:
+    normalized = str(key).strip().lower().replace("-", "_")
+    exact_sensitive_keys = {
+        "api_key",
+        "authorization",
+        "cookie",
+        "password",
+        "secret",
+        "set_cookie",
+        "signature",
+        "token",
+    }
+    sensitive_suffixes = (
+        "_api_key",
+        "_authorization",
+        "_cookie",
+        "_password",
+        "_secret",
+        "_signature",
+        "_token",
+    )
+    return normalized in exact_sensitive_keys or normalized.endswith(
+        sensitive_suffixes
+    )
+
+
+def redact_for_audit(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: REDACTED if _is_sensitive_audit_key(key) else redact_for_audit(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [redact_for_audit(item) for item in value]
+    return value
+
+
+class SQLiteLedger:
+    def __init__(self, database_path: str):
+        self.database_path = str(database_path)
+        if self.database_path != ":memory:":
+            Path(self.database_path).expanduser().parent.mkdir(
+                parents=True,
+                exist_ok=True,
+            )
+        self.connection = sqlite3.connect(
+            self.database_path,
+            isolation_level=None,
+            timeout=5.0,
+        )
+        self.connection.row_factory = sqlite3.Row
+        self.connection.execute("PRAGMA foreign_keys = ON")
+        self._initialize_schema()
+
+    @property
+    def durable(self) -> bool:
+        return self.database_path != ":memory:"
+
+    def _initialize_schema(self) -> None:
+        self.connection.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS event_ledger (
+                idempotency_key TEXT PRIMARY KEY,
+                payload_fingerprint TEXT NOT NULL,
+                state TEXT NOT NULL CHECK (
+                    state IN (
+                        'processing',
+                        'succeeded',
+                        'retry_exhausted',
+                        'permanent_failed'
+                    )
+                ),
+                replay_count INTEGER NOT NULL DEFAULT 0 CHECK (replay_count >= 0),
+                total_attempts INTEGER NOT NULL DEFAULT 0 CHECK (total_attempts >= 0)
+            );
+
+            CREATE TABLE IF NOT EXISTS audit_log (
+                sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                idempotency_key TEXT NOT NULL,
+                action TEXT NOT NULL,
+                details_json TEXT NOT NULL,
+                FOREIGN KEY (idempotency_key)
+                    REFERENCES event_ledger(idempotency_key)
+            );
+            """
+        )
+
+    @contextmanager
+    def atomic(self):
+        self.connection.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except BaseException:
+            self.connection.rollback()
+            raise
+        else:
+            self.connection.commit()
+
+    def event(self, idempotency_key: str):
+        return self.connection.execute(
+            """
+            SELECT idempotency_key, payload_fingerprint, state,
+                   replay_count, total_attempts
+            FROM event_ledger
+            WHERE idempotency_key = ?
+            """,
+            (idempotency_key,),
+        ).fetchone()
+
+    def create_event(self, idempotency_key: str, payload_fingerprint: str) -> None:
+        self.connection.execute(
+            """
+            INSERT INTO event_ledger (
+                idempotency_key,
+                payload_fingerprint,
+                state,
+                replay_count,
+                total_attempts
+            ) VALUES (?, ?, 'processing', 0, 0)
+            """,
+            (idempotency_key, payload_fingerprint),
+        )
+
+    def authorize_replay(self, idempotency_key: str) -> int:
+        self.connection.execute(
+            """
+            UPDATE event_ledger
+            SET state = 'processing', replay_count = replay_count + 1
+            WHERE idempotency_key = ? AND state = 'retry_exhausted'
+            """,
+            (idempotency_key,),
+        )
+        return int(self.event(idempotency_key)["replay_count"])
+
+    def finish_event(
+        self,
+        idempotency_key: str,
+        state: str,
+        attempts_in_run: int,
+    ) -> None:
+        self.connection.execute(
+            """
+            UPDATE event_ledger
+            SET state = ?, total_attempts = total_attempts + ?
+            WHERE idempotency_key = ?
+            """,
+            (state, attempts_in_run, idempotency_key),
+        )
+
+    def record_audit(
+        self,
+        idempotency_key: str,
+        action: str,
+        details: Dict[str, Any],
+    ) -> None:
+        self.connection.execute(
+            """
+            INSERT INTO audit_log (idempotency_key, action, details_json)
+            VALUES (?, ?, ?)
+            """,
+            (
+                idempotency_key,
+                action,
+                json.dumps(
+                    redact_for_audit(details),
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                    sort_keys=True,
+                ),
+            ),
+        )
+
+    def last_audit_sequence(self) -> int:
+        row = self.connection.execute(
+            "SELECT COALESCE(MAX(sequence), 0) AS sequence FROM audit_log"
+        ).fetchone()
+        return int(row["sequence"])
+
+    def audit_since(self, sequence: int) -> List[Dict[str, Any]]:
+        rows = self.connection.execute(
+            """
+            SELECT sequence, idempotency_key, action, details_json
+            FROM audit_log
+            WHERE sequence > ?
+            ORDER BY sequence
+            """,
+            (sequence,),
+        ).fetchall()
+        return [
+            {
+                "action": row["action"],
+                "details": json.loads(row["details_json"]),
+                "idempotency_key": row["idempotency_key"],
+                "sequence": row["sequence"],
+            }
+            for row in rows
+        ]
+
+    def close(self) -> None:
+        self.connection.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exception_type, exception, traceback) -> None:
+        self.close()
 
 
 class WebhookValidationError(ValueError):
@@ -12,13 +230,100 @@ class WebhookValidationError(ValueError):
         self.issues = issues
 
 
-def _attempt(number: int, classification: str, code: str, status: str) -> Dict[str, Any]:
+class WebhookAuthenticationError(ValueError):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+def verify_webhook_signature(raw_body: bytes, signature: str, secret: str) -> None:
+    if not secret:
+        raise WebhookAuthenticationError("missing_signing_secret")
+    if not signature or not signature.strip():
+        raise WebhookAuthenticationError("missing_signature")
+
+    scheme, separator, supplied_digest = signature.strip().partition("=")
+    valid_format = (
+        separator == "="
+        and scheme.lower() == "sha256"
+        and len(supplied_digest) == 64
+        and all(character in "0123456789abcdefABCDEF" for character in supplied_digest)
+    )
+    comparison_digest = supplied_digest.lower() if valid_format else "0" * 64
+    expected_digest = hmac.new(
+        secret.encode("utf-8"), raw_body, hashlib.sha256
+    ).hexdigest()
+    signature_matches = hmac.compare_digest(expected_digest, comparison_digest)
+    if not valid_format or not signature_matches:
+        raise WebhookAuthenticationError("invalid_signature")
+
+
+def _attempt(
+    number: int,
+    classification: str,
+    code: str,
+    status: str,
+) -> Dict[str, Any]:
     return {
         "attempt": number,
         "classification": classification,
         "code": code,
         "status": status,
     }
+
+
+def retry_policy_metadata(max_attempts: int) -> Dict[str, Any]:
+    return {
+        "base_backoff_seconds": BASE_BACKOFF_SECONDS,
+        "delay_mode": "record_only",
+        "max_attempts": max_attempts,
+        "max_backoff_seconds": MAX_BACKOFF_SECONDS,
+        "max_retry_after_seconds": MAX_RETRY_AFTER_SECONDS,
+    }
+
+
+def _retry_attempt(
+    number: int,
+    max_attempts: int,
+    code: str,
+    http_status: int,
+    retry_after_seconds: Optional[int] = None,
+) -> Dict[str, Any]:
+    backoff_seconds = min(
+        MAX_BACKOFF_SECONDS,
+        BASE_BACKOFF_SECONDS * (2 ** (number - 1)),
+    )
+    retry_after_capped = (
+        retry_after_seconds is not None
+        and retry_after_seconds > MAX_RETRY_AFTER_SECONDS
+    )
+    bounded_retry_after = (
+        min(retry_after_seconds, MAX_RETRY_AFTER_SECONDS)
+        if retry_after_seconds is not None
+        else None
+    )
+    retry_scheduled = number < max_attempts
+    if not retry_scheduled:
+        delay_seconds = None
+        source = "attempt_limit"
+    elif bounded_retry_after is not None and bounded_retry_after >= backoff_seconds:
+        delay_seconds = bounded_retry_after
+        source = "retry_after"
+    else:
+        delay_seconds = backoff_seconds
+        source = "exponential_backoff"
+
+    attempt = _attempt(number, "retryable", code, "failed")
+    attempt["http_status"] = http_status
+    attempt["retry"] = {
+        "backoff_seconds": backoff_seconds,
+        "delay_seconds": delay_seconds,
+        "retry_after_capped": retry_after_capped,
+        "retry_after_seconds": bounded_retry_after,
+        "scheduled": retry_scheduled,
+        "source": source,
+    }
+    return attempt
 
 
 def normalize_event(raw_event: Any) -> Dict[str, Any]:
@@ -38,7 +343,9 @@ def normalize_event(raw_event: Any) -> Dict[str, Any]:
     parsed_timestamp = None
     if isinstance(occurred_at, str):
         try:
-            parsed_timestamp = datetime.fromisoformat(occurred_at.replace("Z", "+00:00"))
+            parsed_timestamp = datetime.fromisoformat(
+                occurred_at.replace("Z", "+00:00")
+            )
         except ValueError:
             pass
     if parsed_timestamp is None or parsed_timestamp.utcoffset() is None:
@@ -97,9 +404,11 @@ def normalize_event(raw_event: Any) -> Dict[str, Any]:
 
 def process_event(
     raw_event: Any,
-    ledger: MutableMapping[str, str],
+    ledger: SQLiteLedger,
     scenario: str,
     max_attempts: int,
+    allow_replay: bool = False,
+    authentication: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     prepared = normalize_event(raw_event)
     key = prepared["idempotency_key"]
@@ -107,44 +416,147 @@ def process_event(
     result = dict(prepared)
     result["attempts"] = []
 
-    if key in ledger:
-        if ledger[key] == fingerprint:
-            result["outcome"] = "duplicate_suppressed"
-        else:
-            result["outcome"] = "idempotency_conflict"
-            result["failure"] = {
-                "classification": "non_retryable",
-                "code": "idempotency_payload_mismatch",
-            }
-        return result
+    safe_authentication = authentication or {
+        "algorithm": "hmac-sha256",
+        "signature": "[REDACTED]",
+        "verified": True,
+    }
 
-    for attempt_number in range(1, max_attempts + 1):
-        if scenario == "permanent":
-            result["attempts"].append(
-                _attempt(
-                    attempt_number,
-                    "non_retryable",
-                    "invalid_crm_mapping",
-                    "failed",
-                )
+    with ledger.atomic():
+        event = ledger.event(key)
+        if event is None:
+            ledger.create_event(key, fingerprint)
+            ledger.record_audit(key, "authentication_verified", safe_authentication)
+            ledger.record_audit(
+                key,
+                "event_claimed",
+                {"payload_fingerprint": fingerprint},
             )
-            result["outcome"] = "failed"
+        else:
+            ledger.record_audit(key, "authentication_verified", safe_authentication)
+            if event["payload_fingerprint"] != fingerprint:
+                result["outcome"] = "idempotency_conflict"
+                result["failure"] = {
+                    "classification": "non_retryable",
+                    "code": "idempotency_payload_mismatch",
+                }
+                ledger.record_audit(
+                    key,
+                    "idempotency_conflict",
+                    {"incoming_payload_fingerprint": fingerprint},
+                )
+                return result
+            if event["state"] == "succeeded":
+                result["outcome"] = "duplicate_suppressed"
+                ledger.record_audit(key, "duplicate_suppressed", {})
+                return result
+            if event["state"] == "retry_exhausted" and not allow_replay:
+                result["outcome"] = "retry_exhausted"
+                result["failure"] = {
+                    "classification": "operator_action_required",
+                    "code": "explicit_replay_required",
+                }
+                ledger.record_audit(key, "replay_blocked", {})
+                return result
+            if event["state"] == "retry_exhausted":
+                replay_number = ledger.authorize_replay(key)
+                result["replay"] = {
+                    "authorized": True,
+                    "number": replay_number,
+                    "prior_outcome": "retry_exhausted",
+                }
+                ledger.record_audit(
+                    key,
+                    "replay_authorized",
+                    {"replay_number": replay_number},
+                )
+            elif event["state"] == "permanent_failed":
+                result["outcome"] = "failed"
+                result["failure"] = {
+                    "classification": "non_retryable",
+                    "code": "prior_permanent_failure",
+                }
+                ledger.record_audit(key, "permanent_failure_suppressed", {})
+                return result
+            else:
+                result["outcome"] = "failed"
+                result["failure"] = {
+                    "classification": "non_retryable",
+                    "code": "event_already_processing",
+                }
+                ledger.record_audit(key, "concurrent_processing_suppressed", {})
+                return result
+
+        for attempt_number in range(1, max_attempts + 1):
+            if scenario == "permanent":
+                result["attempts"].append(
+                    _attempt(
+                        attempt_number,
+                        "non_retryable",
+                        "invalid_crm_mapping",
+                        "failed",
+                    )
+                )
+                result["outcome"] = "failed"
+                ledger.record_audit(
+                    key,
+                    "crm_attempt",
+                    result["attempts"][-1],
+                )
+                ledger.finish_event(key, "permanent_failed", 1)
+                ledger.record_audit(key, "event_permanently_failed", {})
+                return result
+
+            if scenario == "transient-always" or (
+                scenario in {"transient-once", "transient-500-once"}
+                and attempt_number == 1
+            ):
+                result["attempts"].append(
+                    _retry_attempt(
+                        attempt_number,
+                        max_attempts,
+                        "http_500",
+                        500,
+                    )
+                )
+                ledger.record_audit(
+                    key,
+                    "crm_attempt",
+                    result["attempts"][-1],
+                )
+                continue
+
+            if scenario == "rate-limit-once" and attempt_number == 1:
+                result["attempts"].append(
+                    _retry_attempt(
+                        attempt_number,
+                        max_attempts,
+                        "http_429",
+                        429,
+                        retry_after_seconds=4,
+                    )
+                )
+                ledger.record_audit(
+                    key,
+                    "crm_attempt",
+                    result["attempts"][-1],
+                )
+                continue
+
+            result["attempts"].append(
+                _attempt(attempt_number, "success", "dry_run_write", "succeeded")
+            )
+            result["outcome"] = "would_write"
+            ledger.record_audit(key, "crm_attempt", result["attempts"][-1])
+            ledger.finish_event(key, "succeeded", len(result["attempts"]))
+            ledger.record_audit(key, "event_succeeded", {})
             return result
 
-        if scenario == "transient-always" or (
-            scenario == "transient-once" and attempt_number == 1
-        ):
-            result["attempts"].append(
-                _attempt(attempt_number, "retryable", "simulated_timeout", "failed")
-            )
-            continue
-
-        result["attempts"].append(
-            _attempt(attempt_number, "success", "dry_run_write", "succeeded")
+        result["outcome"] = "retry_exhausted"
+        ledger.finish_event(key, "retry_exhausted", len(result["attempts"]))
+        ledger.record_audit(
+            key,
+            "retry_exhausted",
+            {"attempts_in_run": len(result["attempts"])},
         )
-        result["outcome"] = "would_write"
-        ledger[key] = fingerprint
         return result
-
-    result["outcome"] = "failed"
-    return result
