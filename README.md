@@ -12,6 +12,7 @@ HMAC-protected preview API.
 
 [Deployed API](https://webhook-crm-reliability-sample.vercel.app/api) ·
 [Verification and handoff](docs/VERIFICATION.md) ·
+[Runtime evidence](docs/RUNTIME_EVIDENCE.md) ·
 [Production gaps](docs/PRODUCTION_GAPS.md)
 
 `GET /api` is the public health route. `POST /api` requires a private HMAC

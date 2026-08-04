@@ -82,7 +82,9 @@ prior successful event does not correctly suppress the next scenario.
    daily `/api/monitor` cron, then inspect recent production logs for the
    `runtime_heartbeat` event and match its deployment ID, commit, request ID,
    status, and environment. A successful build or registered cron alone is not
-   runtime proof.
+   runtime proof. The separately labeled operator-triggered production smoke is
+   recorded in `docs/RUNTIME_EVIDENCE.md`; it proves function execution and log
+   binding, not autonomous scheduling.
 6. If the main webhook route is invoked separately, bind its response request ID
    to the matching payload-free `webhook_request` log. Do not use production
    payloads or credentials for a portfolio check.
