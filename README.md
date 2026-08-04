@@ -1,118 +1,151 @@
 # Webhook-to-CRM reliability boundary
 
-> **Independent technical work sample — not client work.** The input is fictional,
-> the CRM is simulated, and no production result or customer outcome is claimed.
+> **Independent technical work sample — not client work.** The webhook is
+> fictional, the CRM is simulated, and this repository makes no production,
+> customer, revenue, or reliability-result claim.
 
-This compact Python sample shows the reliability boundary I would put between an
-incoming contact webhook and a CRM write. It turns untrusted JSON into a small,
-structured CRM payload; assigns deterministic event identity; suppresses duplicate
-delivery; distinguishes retryable from non-retryable failures; and makes every
-attempt visible.
+This standard-library Python sample demonstrates a narrow integration boundary:
+authenticate the exact webhook body, validate and normalize it, establish durable
+event identity, classify simulated CRM responses, and leave an inspectable audit
+trail without contacting a network service.
 
-It uses only the Python standard library. It makes no network calls, reads no
-credentials, and writes to no CRM. Use synthetic or sanitized input only.
+## Buyer, hard part, and operator recovery
 
-## Scope
+The intended reviewer is a SaaS or agency engineer, technical lead, or operations
+owner investigating duplicate records, lost events, retry storms, or invisible
+integration failures. Connecting two APIs is not the hard part. The hard part is
+proving who sent an event, deciding whether it is new or conflicting, preventing
+duplicate side effects across restarts, bounding retries, and giving an operator
+enough durable evidence to recover safely.
 
-The sample deliberately proves one narrow path:
+An operator investigates the SQLite event and append-only audit rows, distinguishes
+`retry_exhausted` from permanent failure or payload conflict, corrects the upstream
+cause, and explicitly supplies `--replay-exhausted` for the original event. The
+sample never retries forever or silently changes an event identity.
+
+## What it proves
 
 ```text
-local webhook JSON
-  -> validate and normalize
+raw local JSON bytes + HMAC-SHA256 signature
+  -> constant-time signature digest comparison
+  -> validation and normalization
   -> deterministic idempotency key + payload fingerprint
-  -> in-memory duplicate/conflict check
-  -> bounded retry and failure classification
-  -> simulated CRM write result
+  -> atomic SQLite claim / duplicate / conflict decision
+  -> bounded simulated HTTP retry decisions (500 and 429)
+  -> success, permanent failure, exhaustion, or explicit replay state
+  -> recursively redacted audit output
 ```
 
-The output includes the normalized CRM payload, idempotency key, payload
-fingerprint, attempt history, final outcome, retry limit, and explicit dry-run
-safety indicators.
+- HMAC-SHA256 authenticity verification occurs before JSON parsing. The expected
+  and supplied digests are compared with `hmac.compare_digest`.
+- SQLite stores one durable row per idempotency key and append-only audit rows.
+  Each event decision and its audit writes share a `BEGIN IMMEDIATE` transaction.
+- An exact successful redelivery is suppressed. Reusing an event ID with changed
+  normalized content is a non-retryable conflict.
+- Simulated HTTP 500 and 429 responses produce deterministic retry evidence.
+  `Retry-After` and exponential-backoff values are recorded but never slept.
+- Retry exhaustion is durable. A later process cannot try again unless the
+  operator supplies `--replay-exhausted`.
+- Audit values under secret, signature, token, password, cookie, authorization,
+  and API-key field names are replaced with `[REDACTED]` before SQLite storage.
+- Runtime code makes no network calls and has no third-party dependency.
 
-## Run the demo
+## Quick start
 
-From this directory:
+Requires Python 3.11 or later. The commands below use a public, demo-only secret
+and the matching signature for the checked-in sample bytes. Never reuse either in
+a real system.
 
 ```bash
-python3 demo.py --input samples/webhook.json
+export WEBHOOK_SIGNING_SECRET='demo-only-secret'
+export DEMO_SIGNATURE='sha256=55f6559c5de036ead57e1147e6c40cf5b04b16b26add32dd3a867a380e17ad6d'
+
+python3 demo.py \
+  --input samples/webhook.json \
+  --signature "$DEMO_SIGNATURE"
 ```
 
-Show duplicate suppression. The second delivery produces no CRM attempt:
+The default ledger is in memory so the quick start is repeatable and leaves no
+file. Supply `--ledger PATH` to prove state across separate CLI processes:
 
 ```bash
-python3 demo.py --input samples/webhook.json --repeat 2
+python3 demo.py \
+  --input samples/webhook.json \
+  --signature "$DEMO_SIGNATURE" \
+  --ledger /tmp/webhook-crm-demo.sqlite3
 ```
 
-Show a retryable timeout followed by a successful dry run:
+Run the same command again to observe `duplicate_suppressed`. Use a new ledger
+path for each independent scenario.
+
+## Scenarios
+
+| Scenario | Simulated result | Final behavior |
+|---|---|---|
+| `success` | CRM dry-run success | `would_write` |
+| `transient-500-once` | HTTP 500, then success | one backoff record, then `would_write` |
+| `rate-limit-once` | HTTP 429 with `Retry-After: 4`, then success | rate-limit evidence, then `would_write` |
+| `transient-always` | HTTP 500 at every attempt | `retry_exhausted` |
+| `permanent` | invalid CRM mapping | one non-retryable failure |
+
+Example:
 
 ```bash
-python3 demo.py --input samples/webhook.json --scenario transient-once
+python3 demo.py \
+  --input samples/webhook.json \
+  --signature "$DEMO_SIGNATURE" \
+  --scenario rate-limit-once
 ```
 
-Show a bounded retry failure or a non-retryable mapping failure:
+Intentional failure scenarios return exit code `1`. Authentication, argument,
+JSON, and validation failures return `2`. Success and duplicate suppression
+return `0`. `--max-attempts` accepts values from 1 through 10.
 
-```bash
-python3 demo.py --input samples/webhook.json --scenario transient-always
-python3 demo.py --input samples/webhook.json --scenario permanent
-```
-
-The failure demonstrations intentionally return exit code `1`. Invalid input
-returns `2`; a successful or duplicate-suppressed run returns `0`.
-
-## Acceptance checks
-
-Run the complete contract suite:
+## Verify
 
 ```bash
 python3 -m unittest discover -s tests -v
+python3 -m compileall -q demo.py reliability.py tests
 ```
 
-The tests verify that:
+The suite covers valid, invalid, and missing signatures; deterministic identity;
+duplicates and conflicts; HTTP 500 and 429 retry paths; permanent failure; retry
+exhaustion; explicit replay; restart safety; recursive secret redaction; SQLite
+integrity; and execution under a Python audit hook that rejects socket events.
 
-- valid webhook data is normalized into the expected CRM structure;
-- semantically equivalent payloads produce identical keys and fingerprints;
-- exact redelivery is suppressed without a second CRM attempt;
-- a reused event ID with changed data is classified as a non-retryable conflict;
-- transient failures are visible and stop at the configured attempt ceiling;
-- permanent failures stop after one attempt;
-- invalid and timezone-naive inputs return structured validation errors;
-- an injected environment secret is neither read nor rendered; and
-- the demo completes under a Python audit hook that rejects socket events.
+## Repository map
 
-## Design decisions
+- `demo.py` — local CLI boundary and structured exit behavior.
+- `reliability.py` — authentication, normalization, retry policy, SQLite ledger,
+  audit redaction, and deterministic CRM simulation.
+- `tests/test_demo.py` — black-box CLI contracts plus focused ledger checks.
+- `samples/webhook.json` — synthetic input only.
+- `docs/ARCHITECTURE.md` — component and transaction boundaries.
+- `docs/RELIABILITY_MODEL.md` — states, invariants, and retry decisions.
+- `docs/DEMO_SCRIPT.md` — repeatable walkthrough commands.
+- `docs/VERIFICATION.md` — checks and what each one actually proves.
+- `docs/PRODUCTION_GAPS.md` — explicit limits before real deployment.
+- `docs/DEBUGGING_CASE_STUDY.md` — synthetic failure investigation.
 
-- **Event identity and content are separate.** The idempotency key derives from
-  the source event ID. A canonical fingerprint derives from normalized content.
-  That lets the boundary distinguish an exact redelivery from a dangerous event
-  ID reuse with changed content.
-- **Only successful work is committed.** The in-memory ledger records an event
-  after a simulated CRM success, so a failed attempt remains eligible for retry.
-- **Retries are explicit and bounded.** Every attempt records its number, status,
-  error code, and classification. Non-retryable failures do not loop.
-- **The CRM adapter is a dry run by construction.** There is no HTTP client,
-  credential lookup, SDK, or secret input in the implementation.
+## Scope boundary
 
-## Limitations and production changes
+This is not a production connector. It has no HTTP client, queue, provider SDK,
+real CRM schema, timestamps or leases for distributed workers, database
+encryption, retention job, monitoring system, or secret manager. See
+[`docs/PRODUCTION_GAPS.md`](docs/PRODUCTION_GAPS.md) before adapting it.
 
-This is a reliability demonstration, not a production connector:
+## Relevant next step
 
-- The ledger lives only for one CLI run. Production needs a durable, atomic store
-  with retention, concurrency control, and a defined replay policy.
-- Failure scenarios are deterministic simulations. Production needs an inspected
-  CRM API contract, authenticated least-privilege access, timeout policy,
-  exponential backoff with jitter, rate-limit handling, and observability.
-- Validation is intentionally narrow. It is not a complete email validator or a
-  substitute for the source system's signed-webhook and schema requirements.
-- The sample does not cover queues, multi-worker races, PII retention, regional
-  compliance, monitoring, alerting, rollback, or operational ownership.
-- A real implementation should define idempotency retention and decide how an
-  operator resolves an event-ID/content conflict before any replay.
+Use this proof for a bounded **Integration Reliability Audit**: map one real
+event path, verify signature/idempotency/retry assumptions, reproduce one failure,
+and define the smallest safe fix. The next action is to provide one sanitized
+event contract and one observed failure mode—not production credentials.
 
 ## Truthful portfolio wording
 
 > **Independent technical work sample: webhook-to-CRM reliability boundary.**
-> Built a standard-library Python dry run that validates and normalizes webhook
-> data, generates deterministic idempotency evidence, suppresses duplicates,
-> identifies event-ID conflicts, and exposes bounded retry/failure decisions.
-> Includes an executable CLI and black-box tests. It does not connect to a real CRM
-> and does not represent client work or a measured production outcome.
+> Built a standard-library Python dry run that verifies HMAC-SHA256 signatures,
+> normalizes synthetic webhook data, records atomic SQLite idempotency and audit
+> decisions, suppresses duplicates, detects event-ID conflicts, and exposes
+> bounded HTTP 500/429 retry and explicit replay behavior. It does not connect to
+> a real CRM and does not represent client work or measured production outcomes.
