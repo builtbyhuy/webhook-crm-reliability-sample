@@ -13,6 +13,7 @@ HMAC-protected preview API.
 [Deployed API](https://webhook-crm-reliability-sample.vercel.app/api) ·
 [Verification and handoff](docs/VERIFICATION.md) ·
 [Runtime evidence](docs/RUNTIME_EVIDENCE.md) ·
+[Alert drill](docs/ALERT_DRILL.md) ·
 [Production gaps](docs/PRODUCTION_GAPS.md)
 
 `GET /api` is the public health route. `POST /api` requires a private HMAC
@@ -71,6 +72,11 @@ raw local JSON bytes + HMAC-SHA256 signature
   operator trigger from this audit. The timing and configuration support
   scheduler attribution, but the runtime log does not expose cryptographic
   caller identity. See [`docs/RUNTIME_EVIDENCE.md`](docs/RUNTIME_EVIDENCE.md).
+- A separate public-health workflow passed one healthy control, created one
+  controlled alert issue, produced an owner-visible GitHub notification, and
+  received an authorized operator triage and closure. This is a synthetic drill,
+  not a real incident or uptime claim. See
+  [`docs/ALERT_DRILL.md`](docs/ALERT_DRILL.md).
 
 ## Quick start
 
@@ -161,6 +167,7 @@ handoff checks.
 - `docs/VERIFICATION.md` — checks and what each one actually proves.
 - `docs/PRODUCTION_GAPS.md` — explicit limits before real deployment.
 - `docs/DEBUGGING_CASE_STUDY.md` — synthetic failure investigation.
+- `docs/ALERT_DRILL.md` — controlled health-alert receipt and response evidence.
 
 ## Scope boundary
 

@@ -82,13 +82,17 @@ prior successful event does not correctly suppress the next scenario.
    daily `/api/monitor` cron, then inspect recent production logs for the
    `runtime_heartbeat` event and match its deployment ID, commit, request ID,
    status, and environment. A successful build or registered cron alone is not
-   runtime proof. The separately labeled operator-triggered production smoke is
-   recorded in `docs/RUNTIME_EVIDENCE.md`; it proves function execution and log
-   binding, not autonomous scheduling.
-6. If the main webhook route is invoked separately, bind its response request ID
+   runtime proof. The operator-triggered smoke and distinct scheduled-window
+   event are recorded with attribution limits in `docs/RUNTIME_EVIDENCE.md`.
+6. For alert-path evidence, run one healthy control and one explicitly labeled
+   controlled failure from the default branch. Verify the healthy run creates no
+   issue, the drill creates a run-bound issue, GitHub surfaces a workflow-failure
+   notification, and an authorized operator rechecks production before closing
+   the issue. The observed packet is `docs/ALERT_DRILL.md`.
+7. If the main webhook route is invoked separately, bind its response request ID
    to the matching payload-free `webhook_request` log. Do not use production
    payloads or credentials for a portfolio check.
-7. Deliver the commit ID, commands, outputs, sanitized ledger or response,
+8. Deliver the commit ID, commands, outputs, sanitized ledger or response,
    observed request ID, limitations, and rollback instruction to the receiving
    owner.
 
@@ -114,6 +118,8 @@ single published change and redeploy; no external CRM data migration exists.
 - A scheduled heartbeat proves only that Vercel invoked one deployed function
   at one point in time. It does not prove customer traffic, sustained
   availability, incident handling, or business impact.
+- A controlled alert issue and response prove one synthetic alert path. They do
+  not prove a real incident, on-call performance, uptime, or an SLO.
 
 CI runs the same compile and unittest commands on pinned Python patch releases,
 with no package-install step.

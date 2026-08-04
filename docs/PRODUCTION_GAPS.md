@@ -53,6 +53,9 @@ inspecting the actual source and CRM contracts.
 - A successful heartbeat is not an uptime measurement, user-traffic sample,
   incident response, or SLO. Define monitoring frequency, error budget, alert
   ownership, escalation, and evidence retention with the receiving owner.
+- One controlled GitHub issue drill proves only that the synthetic alert and
+  response path executed once. It does not establish real-incident detection,
+  email delivery, escalation, on-call coverage, or sustained operation.
 - Define service ownership, on-call response, replay approval, incident handling,
   reconciliation, and rollback.
 - Load-test expected bursts and failure storms.
