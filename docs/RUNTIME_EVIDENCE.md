@@ -36,6 +36,9 @@ Vercel also bound the request to production deployment
 authorization value, signing secret, cron secret, or response body was present
 in the application log.
 
+The stable production alias `https://webhook-crm-reliability-sample.vercel.app`
+resolved to that Ready deployment during verification.
+
 ## What this proves
 
 - the deployed Python monitor function executed in Vercel production;
