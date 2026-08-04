@@ -1,5 +1,6 @@
-"""Testable HTTP boundary for the deployed webhook reliability dry run."""
+"""Testable HTTP boundaries for the deployed webhook reliability dry run."""
 
+import hmac
 import json
 import os
 from dataclasses import dataclass
@@ -68,6 +69,73 @@ def _safe_request_id(request_id: str) -> str:
     return "request-id-unavailable"
 
 
+def _safe_deployment_commit(value: str) -> str:
+    candidate = str(value).strip().lower()
+    if 7 <= len(candidate) <= 64 and all(
+        character in "0123456789abcdef" for character in candidate
+    ):
+        return candidate
+    return "commit-unavailable"
+
+
+def _safe_deployment_id(value: str) -> str:
+    candidate = str(value).strip()
+    suffix = candidate[4:] if candidate.startswith("dpl_") else ""
+    if 8 <= len(suffix) <= 76 and suffix.isalnum():
+        return candidate
+    return "deployment-unavailable"
+
+
+def _safe_runtime_region(value: str) -> str:
+    candidate = str(value).strip().lower()
+    if (
+        candidate
+        and len(candidate) <= 32
+        and all(character.isalnum() or character == "-" for character in candidate)
+    ):
+        return candidate
+    return "unknown"
+
+
+def enrich_runtime_log(
+    log: Mapping[str, Any],
+    environment: Optional[Mapping[str, str]] = None,
+    *,
+    event_type: str,
+) -> Dict[str, Any]:
+    """Bind a payload-free application log to safe platform metadata."""
+
+    effective_environment = os.environ if environment is None else environment
+    runtime_environment = effective_environment.get("VERCEL_ENV", "")
+    if runtime_environment not in {"development", "preview", "production"}:
+        runtime_environment = "unknown"
+    safe_event_type = (
+        event_type
+        if event_type in {"runtime_heartbeat", "webhook_request"}
+        else "runtime_event"
+    )
+    enriched = dict(log)
+    enriched.update(
+        {
+            "deployment_commit": _safe_deployment_commit(
+                effective_environment.get("VERCEL_GIT_COMMIT_SHA", "")
+            ),
+            "deployment_id": _safe_deployment_id(
+                effective_environment.get("VERCEL_DEPLOYMENT_ID", "")
+            ),
+            "event_type": safe_event_type,
+            "log_schema_version": "1.0",
+            "runtime_environment": runtime_environment,
+            "runtime_region": _safe_runtime_region(
+                effective_environment.get("VERCEL_REGION", "")
+            ),
+            "service": SERVICE_NAME,
+            "service_version": SERVICE_VERSION,
+        }
+    )
+    return enriched
+
+
 def _result(
     *,
     status: int,
@@ -129,6 +197,97 @@ def internal_error_result(*, method: str, request_id: str) -> ApiResult:
         method=str(method).upper(),
         request_id=_safe_request_id(request_id),
         started_at=perf_counter(),
+    )
+
+
+def handle_monitor_request(
+    *,
+    method: str,
+    headers: Mapping[str, str],
+    environment: Optional[Mapping[str, str]] = None,
+    request_id: str,
+) -> ApiResult:
+    """Return a side-effect-free heartbeat only to the configured Vercel cron."""
+
+    started_at = perf_counter()
+    effective_method = str(method).upper()
+    safe_request_id = _safe_request_id(request_id)
+    effective_environment = os.environ if environment is None else environment
+
+    if effective_method != "GET":
+        return _error(
+            status=405,
+            code="method_not_allowed",
+            method=effective_method,
+            request_id=safe_request_id,
+            started_at=started_at,
+            extra_headers={"allow": "GET"},
+        )
+
+    cron_secret = effective_environment.get("CRON_SECRET", "")
+    if not cron_secret:
+        return _error(
+            status=503,
+            code="service_unavailable",
+            method=effective_method,
+            request_id=safe_request_id,
+            started_at=started_at,
+        )
+
+    supplied_authorization = _normalized_headers(headers).get("authorization", "")
+    expected_authorization = "Bearer " + cron_secret
+    try:
+        expected_authorization_bytes = expected_authorization.encode("ascii")
+    except UnicodeEncodeError:
+        return _error(
+            status=503,
+            code="service_unavailable",
+            method=effective_method,
+            request_id=safe_request_id,
+            started_at=started_at,
+        )
+    try:
+        supplied_authorization_bytes = supplied_authorization.encode("ascii")
+    except UnicodeEncodeError:
+        supplied_authorization_bytes = b""
+    if not hmac.compare_digest(
+        supplied_authorization_bytes,
+        expected_authorization_bytes,
+    ):
+        return _error(
+            status=401,
+            code="invalid_monitor_authorization",
+            method=effective_method,
+            request_id=safe_request_id,
+            started_at=started_at,
+        )
+
+    runtime_context = enrich_runtime_log(
+        {},
+        effective_environment,
+        event_type="runtime_heartbeat",
+    )
+    return _result(
+        status=200,
+        method=effective_method,
+        request_id=safe_request_id,
+        body={
+            "check": "runtime-heartbeat",
+            "deployment_commit": runtime_context["deployment_commit"],
+            "deployment_id": runtime_context["deployment_id"],
+            "mode": "synthetic-monitor",
+            "request_id": safe_request_id,
+            "runtime_environment": runtime_context["runtime_environment"],
+            "service": SERVICE_NAME,
+            "side_effects": {
+                "outbound_network_calls": 0,
+                "persistent_writes": 0,
+            },
+            "status": "ok",
+            "version": SERVICE_VERSION,
+        },
+        outcome="heartbeat_ok",
+        started_at=started_at,
     )
 
 

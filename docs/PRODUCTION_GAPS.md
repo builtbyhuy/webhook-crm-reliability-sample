@@ -47,9 +47,12 @@ inspecting the actual source and CRM contracts.
 
 ## Operations
 
-- Extend the preview's payload-free structured request logs with reviewed
-  metrics, traces, alerts, and queue-depth signals without exposing payloads or
-  secrets.
+- The preview has payload-free structured request logs and a once-daily,
+  side-effect-free synthetic heartbeat. Extend these with reviewed metrics,
+  traces, alerts, and queue-depth signals without exposing payloads or secrets.
+- A successful heartbeat is not an uptime measurement, user-traffic sample,
+  incident response, or SLO. Define monitoring frequency, error budget, alert
+  ownership, escalation, and evidence retention with the receiving owner.
 - Define service ownership, on-call response, replay approval, incident handling,
   reconciliation, and rollback.
 - Load-test expected bursts and failure storms.

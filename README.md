@@ -60,8 +60,11 @@ raw local JSON bytes + HMAC-SHA256 signature
   and API-key field names are replaced with `[REDACTED]` before SQLite storage.
 - Runtime code makes no outbound network calls and has no third-party dependency.
 - The preview API fails closed without its platform secret, limits bodies to 64
-  KiB and batches to 10 events, emits payload-free structured logs, and exposes
-  no CRM write path.
+  KiB and batches to 10 events, emits payload-free structured logs bound to safe
+  deployment metadata, and exposes no CRM write path.
+- A separately authenticated Vercel Cron route emits one daily, side-effect-free
+  runtime heartbeat. It is synthetic monitoring—not customer traffic, uptime,
+  alert-response, adoption, or CRM-delivery evidence.
 
 ## Quick start
 
@@ -128,7 +131,8 @@ integrity; and execution under a Python audit hook that rejects socket events.
 
 The API contracts additionally cover content type, body and batch limits,
 HMAC rejection, bounded query parameters, validation errors, security headers,
-safe internal errors, request-scoped duplicate handling, and payload-free logs.
+safe internal errors, request-scoped duplicate handling, payload-free logs,
+fail-closed cron authentication, and sanitized commit-bound runtime metadata.
 See [`docs/VERIFICATION.md`](docs/VERIFICATION.md) for reviewer reproduction and
 handoff checks.
 
@@ -138,6 +142,9 @@ handoff checks.
 - `web_api.py` — testable request validation, authentication, response, and log
   contract for the preview API.
 - `api/index.py` — thin Vercel HTTP adapter.
+- `api/monitor.py` — authenticated, side-effect-free Vercel Cron heartbeat
+  adapter.
+- `vercel.json` — once-daily UTC heartbeat schedule.
 - `reliability.py` — authentication, normalization, retry policy, SQLite ledger,
   audit redaction, and deterministic CRM simulation.
 - `tests/test_demo.py` — black-box CLI contracts plus focused ledger checks.
@@ -152,10 +159,11 @@ handoff checks.
 ## Scope boundary
 
 This is not a production connector. The preview endpoint accepts HTTPS and uses
-platform-managed secret injection and runtime logs, but it has no outbound HTTP
-client, queue, provider SDK, real CRM schema, durable cross-request ledger,
-timestamps or leases for distributed workers, database encryption, retention
-job, alerting, or SLO. See
+platform-managed secret injection and runtime logs. Its daily heartbeat can
+prove only a synthetic invocation at one deployed commit. The project still has
+no outbound HTTP client, queue, provider SDK, real CRM schema, durable
+cross-request ledger, timestamps or leases for distributed workers, database
+encryption, retention job, alerting, or SLO. See
 [`docs/PRODUCTION_GAPS.md`](docs/PRODUCTION_GAPS.md) before adapting it.
 
 ## Relevant next step

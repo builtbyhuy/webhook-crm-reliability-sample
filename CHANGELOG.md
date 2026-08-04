@@ -15,11 +15,16 @@ All notable changes to this independent technical sample are documented here.
   bounded request/query inputs, security headers, and payload-free structured
   runtime logs.
 - API regression coverage and reviewer reproduction/handoff documentation.
+- An authenticated once-daily Vercel Cron heartbeat with no outbound network
+  call or persistent write, plus sanitized deployment metadata in runtime logs.
 
 ### Clarified
 
 - The preview ledger is scoped to one request and is not evidence of durable
   cross-invocation idempotency, CRM delivery, alerting, or a production SLO.
+- A registered cron or successful heartbeat is synthetic runtime evidence only;
+  it is not customer traffic, sustained availability, adoption, or incident
+  response.
 
 ## 0.2.0 — 2026-07-22
 

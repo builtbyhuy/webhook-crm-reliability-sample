@@ -41,6 +41,16 @@ Preview API contracts additionally cover:
 - no-store and API hardening headers; and
 - structured logs without headers, payloads, contact data, or secret material.
 
+Runtime-monitor contracts additionally cover:
+
+- missing `CRON_SECRET` failing closed;
+- invalid bearer authorization and unsupported methods;
+- a valid side-effect-free heartbeat;
+- safe deployment ID, commit, environment, and region binding;
+- rejection of log-injection-shaped platform values;
+- request-ID sanitization; and
+- a once-daily `/api/monitor` Vercel Cron configuration.
+
 ## Syntax compilation
 
 ```bash
@@ -60,17 +70,23 @@ prior successful event does not correctly suppress the next scenario.
 1. Record the reviewed commit with `git rev-parse HEAD` and confirm the worktree
    is clean with `git status --short`.
 2. Use Python 3.11 or later and run the automated contract plus syntax commands
-   above. The expected result is 34 passing tests and no compile error.
+   above. The expected result is 42 passing tests and no compile error.
 3. Run the four deterministic CLI cases in `docs/DEMO_SCRIPT.md`: success,
    duplicate suppression, retry exhaustion, and explicit replay. Confirm the
    documented exit codes and inspect the sanitized audit rows.
 4. Start the standard-library handler locally with a disposable signing secret,
    then verify `GET /api`, a rejected signature, and one correctly signed
    synthetic event. Never use production payloads or credentials.
-5. For a deployed preview, inspect the exact deployment commit, build result,
-   health route, one authenticated synthetic request, and the matching
-   payload-free runtime log. A successful build alone is not runtime proof.
-6. Deliver the commit ID, commands, outputs, sanitized ledger or response,
+5. For a deployed preview, inspect the exact deployment commit and build result.
+   For runtime evidence, wait for Vercel—not the reviewer—to invoke the secured
+   daily `/api/monitor` cron, then inspect recent production logs for the
+   `runtime_heartbeat` event and match its deployment ID, commit, request ID,
+   status, and environment. A successful build or registered cron alone is not
+   runtime proof.
+6. If the main webhook route is invoked separately, bind its response request ID
+   to the matching payload-free `webhook_request` log. Do not use production
+   payloads or credentials for a portfolio check.
+7. Deliver the commit ID, commands, outputs, sanitized ledger or response,
    observed request ID, limitations, and rollback instruction to the receiving
    owner.
 
@@ -93,6 +109,9 @@ single published change and redeploy; no external CRM data migration exists.
   or retention contract.
 - A preview deployment does not prove durable cross-request idempotency,
   production monitoring, an alert response, or a service-level objective.
+- A scheduled heartbeat proves only that Vercel invoked one deployed function
+  at one point in time. It does not prove customer traffic, sustained
+  availability, incident handling, or business impact.
 
 CI runs the same compile and unittest commands on pinned Python patch releases,
 with no package-install step.

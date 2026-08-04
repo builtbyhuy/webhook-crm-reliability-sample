@@ -34,6 +34,15 @@ web_api.py
   authenticate HMAC-SHA256 before JSON parsing
   request-scoped in-memory SQLite processing
   security headers + safe structured response and log
+
+Vercel Cron (daily UTC schedule)
+  Authorization: Bearer CRON_SECRET
+      |
+      v
+api/monitor.py -> web_api.handle_monitor_request
+  constant-time authorization comparison
+  zero outbound network calls + zero persistent writes
+  deployment/commit/environment/region-bound payload-free heartbeat log
 ```
 
 ## Component responsibilities
@@ -69,6 +78,19 @@ web_api.py
 - The API ledger is intentionally in-memory and request-scoped. It can show two
   identical events in one signed batch being deduplicated; it cannot claim
   duplicate suppression across serverless invocations.
+
+### Runtime heartbeat boundary (`api/monitor.py`, `vercel.json`)
+
+- Vercel invokes `/api/monitor` once daily through the production deployment.
+- `CRON_SECRET` is supplied by the platform as a bearer token and compared in
+  constant time. Missing configuration fails closed with 503; an invalid token
+  returns 401.
+- The route performs no outbound request and no persistent write. It returns and
+  logs only the service/version, sanitized platform environment, region,
+  deployment ID, commit, request ID, duration, status, and heartbeat outcome.
+- This provides a synthetic runtime trace only after an invocation is observed
+  in platform logs. Source, configuration, or a Ready build alone is not runtime
+  evidence and the heartbeat is not customer traffic or an availability SLO.
 
 ### SQLite ledger
 
