@@ -1,10 +1,11 @@
 # Architecture
 
-## Boundary
+## Boundaries
 
-The executable boundary begins with raw bytes already saved to a local file and
-ends with a simulated CRM decision. It never creates a socket and never performs
-a real write.
+The local CLI begins with raw bytes already saved to a file and ends with a
+simulated CRM decision. It never creates a socket and never performs a real CRM
+write. The preview API adds an HTTPS ingress adapter but still performs no
+outbound request or CRM write.
 
 ```text
 demo.py
@@ -22,6 +23,17 @@ SQLiteLedger (BEGIN IMMEDIATE)
   claim / duplicate / conflict / replay decision
   simulated CRM attempts
   terminal state + redacted audit rows
+
+api/index.py
+  receive HTTPS request through Vercel
+  bound body read + collect request metadata
+      |
+      v
+web_api.py
+  content-type, query, body, and batch limits
+  authenticate HMAC-SHA256 before JSON parsing
+  request-scoped in-memory SQLite processing
+  security headers + safe structured response and log
 ```
 
 ## Component responsibilities
@@ -42,6 +54,21 @@ SQLiteLedger (BEGIN IMMEDIATE)
   idempotency key, and content fingerprint.
 - Retry helpers calculate evidence only. No timer or sleep function is called.
 - `process_event` owns the event-state transition and simulated adapter outcome.
+
+### Preview API boundary (`web_api.py`, `api/index.py`)
+
+- `api/index.py` translates the platform request into a small testable contract.
+- `web_api.py` rejects unsupported methods and media types, limits raw bodies to
+  64 KiB and event batches to 10, and validates bounded simulation parameters.
+- The raw body is authenticated before JSON parsing. The signing secret comes
+  from the platform environment and never enters response or application logs.
+- Request logs contain method, status, duration, request ID, event count, and an
+  aggregate outcome. They omit headers, body content, contact data, and digests.
+- The adapter suppresses the base HTTP server's client-address log so the
+  application emits only its payload-free JSON record.
+- The API ledger is intentionally in-memory and request-scoped. It can show two
+  identical events in one signed batch being deduplicated; it cannot claim
+  duplicate suppression across serverless invocations.
 
 ### SQLite ledger
 

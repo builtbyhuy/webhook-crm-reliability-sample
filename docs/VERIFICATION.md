@@ -9,7 +9,7 @@ python3 -m unittest discover -s tests -v
 The suite exercises the CLI in subprocesses so argument parsing, environment
 handling, raw-body authentication, JSON output, exit codes, and file-backed
 restart behavior are covered together. Focused direct checks cover audit
-redaction and SQLite integrity.
+redaction, SQLite integrity, and the preview API's request/response boundary.
 
 Covered contracts:
 
@@ -29,10 +29,22 @@ Covered contracts:
 - `PRAGMA integrity_check` on the durable ledger; and
 - successful execution under an audit hook that raises on Python socket events.
 
+Preview API contracts additionally cover:
+
+- public health response with no secret dependency;
+- JSON-only POST ingress and 64 KiB raw-body limit;
+- HMAC rejection before JSON parsing or processing;
+- bounded scenario, retry-attempt, and event-batch inputs;
+- safe validation, authentication, method, and internal-error responses;
+- request-scoped duplicate suppression;
+- explicit disclosure of request-scoped, non-durable SQLite state;
+- no-store and API hardening headers; and
+- structured logs without headers, payloads, contact data, or secret material.
+
 ## Syntax compilation
 
 ```bash
-python3 -m compileall -q demo.py reliability.py tests
+python3 -m compileall -q api web_api.py demo.py reliability.py tests
 ```
 
 This detects syntax/import compilation failures. It does not replace behavioral
@@ -43,9 +55,34 @@ tests.
 Follow `docs/DEMO_SCRIPT.md`. Use a distinct ledger path for each scenario so a
 prior successful event does not correctly suppress the next scenario.
 
+## Reviewer reproduction and handoff
+
+1. Record the reviewed commit with `git rev-parse HEAD` and confirm the worktree
+   is clean with `git status --short`.
+2. Use Python 3.11 or later and run the automated contract plus syntax commands
+   above. The expected result is 34 passing tests and no compile error.
+3. Run the four deterministic CLI cases in `docs/DEMO_SCRIPT.md`: success,
+   duplicate suppression, retry exhaustion, and explicit replay. Confirm the
+   documented exit codes and inspect the sanitized audit rows.
+4. Start the standard-library handler locally with a disposable signing secret,
+   then verify `GET /api`, a rejected signature, and one correctly signed
+   synthetic event. Never use production payloads or credentials.
+5. For a deployed preview, inspect the exact deployment commit, build result,
+   health route, one authenticated synthetic request, and the matching
+   payload-free runtime log. A successful build alone is not runtime proof.
+6. Deliver the commit ID, commands, outputs, sanitized ledger or response,
+   observed request ID, limitations, and rollback instruction to the receiving
+   owner.
+
+The receiving owner still decides the provider signature/timestamp contract,
+CRM idempotency semantics, persistence and queue design, retention, alerting,
+replay authority, SLO, and rollback window. To roll back this sample, revert the
+single published change and redeploy; no external CRM data migration exists.
+
 ## What these checks do not prove
 
-- They do not authenticate a remote webhook source.
+- Local tests do not authenticate a remote webhook source. A preview invocation
+  proves only the sample's HMAC boundary with a synthetic request.
 - They do not call or validate a CRM API.
 - They do not measure uptime, latency, delivery rate, or business impact.
 - The socket audit hook covers Python-level socket audit events during the CLI
@@ -54,6 +91,8 @@ prior successful event does not correctly suppress the next scenario.
   behavior.
 - Tests do not prove compliance with a provider-specific signature, retry, PII,
   or retention contract.
+- A preview deployment does not prove durable cross-request idempotency,
+  production monitoring, an alert response, or a service-level objective.
 
 CI runs the same compile and unittest commands on pinned Python patch releases,
 with no package-install step.
