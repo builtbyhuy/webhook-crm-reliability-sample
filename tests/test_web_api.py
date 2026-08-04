@@ -2,8 +2,14 @@ import hashlib
 import hmac
 import json
 import unittest
+from pathlib import Path
 
-from web_api import handle_api_request, internal_error_result
+from web_api import (
+    enrich_runtime_log,
+    handle_api_request,
+    handle_monitor_request,
+    internal_error_result,
+)
 
 SIGNING_SECRET = "web-api-test-secret"
 
@@ -223,6 +229,132 @@ class WebApiContractTests(unittest.TestCase):
         self.assertEqual(result.status, 409)
         self.assertEqual(result.body["runs"][0]["outcome"], "retry_exhausted")
         self.assertEqual(result.log["outcome"], "retry_exhausted")
+
+
+class RuntimeMonitorContractTests(unittest.TestCase):
+    def request(
+        self, *, method="GET", headers=None, environment=None, request_id="cron_1"
+    ):
+        return handle_monitor_request(
+            method=method,
+            headers={} if headers is None else headers,
+            environment={} if environment is None else environment,
+            request_id=request_id,
+        )
+
+    def test_monitor_fails_closed_without_cron_secret(self):
+        result = self.request()
+
+        self.assertEqual(result.status, 503)
+        self.assertEqual(result.body["error"]["code"], "service_unavailable")
+
+    def test_monitor_rejects_invalid_authorization(self):
+        result = self.request(
+            headers={"authorization": "Bearer incorrect"},
+            environment={"CRON_SECRET": "monitor-test-secret"},
+        )
+
+        self.assertEqual(result.status, 401)
+        self.assertEqual(result.body["error"]["code"], "invalid_monitor_authorization")
+
+    def test_monitor_rejects_non_ascii_authorization_as_bounded_401(self):
+        result = self.request(
+            headers={"authorization": "Bearer é"},
+            environment={"CRON_SECRET": "monitor-test-secret"},
+        )
+
+        self.assertEqual(result.status, 401)
+        self.assertEqual(result.body["error"]["code"], "invalid_monitor_authorization")
+
+    def test_monitor_rejects_non_get_method(self):
+        result = self.request(
+            method="POST",
+            headers={"authorization": "Bearer monitor-test-secret"},
+            environment={"CRON_SECRET": "monitor-test-secret"},
+        )
+
+        self.assertEqual(result.status, 405)
+        self.assertEqual(result.headers["allow"], "GET")
+        self.assertEqual(result.body["error"]["code"], "method_not_allowed")
+
+    def test_monitor_returns_side_effect_free_commit_bound_evidence(self):
+        commit = "a" * 40
+        deployment_id = "dpl_7Gw5ZMBpQA8h9GF832KGp7nwbuh3"
+        environment = {
+            "CRON_SECRET": "monitor-test-secret",
+            "VERCEL_DEPLOYMENT_ID": deployment_id,
+            "VERCEL_ENV": "production",
+            "VERCEL_GIT_COMMIT_SHA": commit,
+            "VERCEL_REGION": "iad1",
+        }
+        result = self.request(
+            headers={"authorization": "Bearer monitor-test-secret"},
+            environment=environment,
+        )
+        runtime_log = enrich_runtime_log(
+            result.log,
+            environment,
+            event_type="runtime_heartbeat",
+        )
+
+        self.assertEqual(result.status, 200)
+        self.assertEqual(result.body["check"], "runtime-heartbeat")
+        self.assertEqual(result.body["deployment_commit"], commit)
+        self.assertEqual(result.body["deployment_id"], deployment_id)
+        self.assertEqual(result.body["runtime_environment"], "production")
+        self.assertEqual(
+            result.body["side_effects"],
+            {"outbound_network_calls": 0, "persistent_writes": 0},
+        )
+        self.assertEqual(runtime_log["deployment_commit"], commit)
+        self.assertEqual(runtime_log["deployment_id"], deployment_id)
+        self.assertEqual(runtime_log["event_type"], "runtime_heartbeat")
+        self.assertEqual(runtime_log["runtime_region"], "iad1")
+        self.assertEqual(runtime_log["status"], 200)
+        self.assertNotIn("monitor-test-secret", json.dumps(result.body))
+        self.assertNotIn("monitor-test-secret", json.dumps(runtime_log))
+
+    def test_runtime_log_enrichment_ignores_secrets_and_sanitizes_values(self):
+        runtime_log = enrich_runtime_log(
+            {"outcome": "health_ok", "status": 200},
+            {
+                "CRON_SECRET": "cron-private",
+                "VERCEL_DEPLOYMENT_ID": "dpl_valid\nforged",
+                "VERCEL_ENV": "production\nforged",
+                "VERCEL_GIT_COMMIT_SHA": "not-a-commit",
+                "VERCEL_REGION": "iad1\nforged",
+                "WEBHOOK_SIGNING_SECRET": "webhook-private",
+            },
+            event_type="webhook_request",
+        )
+
+        serialized = json.dumps(runtime_log)
+        self.assertEqual(runtime_log["deployment_commit"], "commit-unavailable")
+        self.assertEqual(runtime_log["deployment_id"], "deployment-unavailable")
+        self.assertEqual(runtime_log["runtime_environment"], "unknown")
+        self.assertEqual(runtime_log["runtime_region"], "unknown")
+        self.assertNotIn("cron-private", serialized)
+        self.assertNotIn("webhook-private", serialized)
+        self.assertNotIn("forged", serialized)
+
+    def test_monitor_sanitizes_untrusted_request_id(self):
+        result = self.request(
+            headers={"authorization": "Bearer monitor-test-secret"},
+            environment={"CRON_SECRET": "monitor-test-secret"},
+            request_id="unsafe request id\nforged",
+        )
+
+        self.assertEqual(result.status, 200)
+        self.assertEqual(result.body["request_id"], "request-id-unavailable")
+        self.assertEqual(result.log["request_id"], "request-id-unavailable")
+
+    def test_vercel_cron_is_daily_and_targets_monitor_endpoint(self):
+        config = json.loads(Path("vercel.json").read_text(encoding="utf-8"))
+
+        self.assertEqual(
+            config["crons"],
+            [{"path": "/api/monitor", "schedule": "0 14 * * *"}],
+        )
 
 
 if __name__ == "__main__":

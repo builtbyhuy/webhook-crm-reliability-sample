@@ -2,10 +2,11 @@
 
 ## Scope
 
-This repository is an offline technical sample, not a hosted service. Security
-reports are still useful when they concern signature verification, secret
-exposure, idempotency bypass, SQLite integrity, unsafe replay, or a network call
-that contradicts the documented boundary.
+This repository is an independent technical sample with hosted dry-run and
+synthetic-monitor endpoints. It is not a production CRM connector. Security
+reports are useful when they concern signature or cron authorization, secret
+exposure, idempotency bypass, SQLite integrity, unsafe replay, or an outbound
+network call that contradicts the documented boundary.
 
 Do not submit real webhook bodies, customer data, credentials, signing secrets,
 or CRM tokens with a report. Reproduce with synthetic values.
@@ -30,6 +31,11 @@ Include:
 
 - `WEBHOOK_SIGNING_SECRET` is read from the process environment and used only to
   calculate the expected HMAC digest.
+- `CRON_SECRET` must be a distinct random ASCII value of at least 16 characters.
+  Vercel sends it only as a bearer token to `/api/monitor`; the route compares
+  it in constant time and never includes it in the response or structured log.
+- Rotate either secret through the platform secret store and redeploy. Vercel
+  environment changes do not alter already-created deployments.
 - The CLI signature argument and signing secret are never intentionally written
   to JSON output or SQLite.
 - Audit metadata is recursively redacted by sensitive field name before storage.
@@ -41,5 +47,5 @@ Include:
 
 ## Supported status
 
-Only the current default branch is maintained. There is no production deployment
-or security-service-level commitment for this sample.
+Only the current default branch is maintained. The public Vercel dry-run has no
+availability, response-time, support, or security-service-level commitment.

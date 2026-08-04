@@ -1,11 +1,17 @@
 """Vercel adapter for the testable webhook API boundary."""
 
 import json
+import os
 import secrets
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlsplit
 
-from web_api import MAX_BODY_BYTES, handle_api_request, internal_error_result
+from web_api import (
+    MAX_BODY_BYTES,
+    enrich_runtime_log,
+    handle_api_request,
+    internal_error_result,
+)
 
 
 class handler(BaseHTTPRequestHandler):
@@ -64,7 +70,14 @@ class handler(BaseHTTPRequestHandler):
             separators=(",", ":"),
             sort_keys=True,
         ).encode("utf-8")
-        print(json.dumps(result.log, separators=(",", ":"), sort_keys=True), flush=True)
+        runtime_log = enrich_runtime_log(
+            result.log,
+            os.environ,
+            event_type="webhook_request",
+        )
+        print(
+            json.dumps(runtime_log, separators=(",", ":"), sort_keys=True), flush=True
+        )
         self.send_response(result.status)
         for name, value in result.headers.items():
             self.send_header(name, value)
