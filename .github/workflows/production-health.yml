@@ -1,0 +1,157 @@
+name: production-health
+
+on:
+  schedule:
+    # Vercel's Hobby cron may run anywhere in the 14:00-14:59 UTC window.
+    # Check the stable public health route after that window has closed.
+    - cron: "10 15 * * *"
+  workflow_dispatch:
+    inputs:
+      controlled_failure:
+        description: Create an alert issue even when the live health route is healthy
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  issues: write
+
+concurrency:
+  group: production-health
+  cancel-in-progress: false
+
+jobs:
+  health:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    env:
+      CONTROLLED_FAILURE: ${{ inputs.controlled_failure || false }}
+      HEALTH_URL: https://webhook-crm-reliability-sample.vercel.app/api
+    steps:
+      - name: Check stable production health route
+        id: health
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          body_file="$(mktemp)"
+          trap 'rm -f "$body_file"' EXIT
+
+          observed_status="$(
+            curl \
+              --silent \
+              --show-error \
+              --output "$body_file" \
+              --write-out '%{http_code}' \
+              --max-time 20 \
+              "$HEALTH_URL"
+          )" || observed_status="curl_error"
+
+          printf 'observed_status=%s\n' "$observed_status" >> "$GITHUB_OUTPUT"
+
+          contract_ok="false"
+          if [[ "$observed_status" == "200" ]] && jq --exit-status \
+            'type == "object"
+             and .service == "webhook-reliability-boundary"
+             and .status == "ok"
+             and .mode == "dry-run"
+             and .version == "1.0"' \
+            "$body_file" > /dev/null 2>&1; then
+            contract_ok="true"
+          fi
+          printf 'contract_ok=%s\n' "$contract_ok" >> "$GITHUB_OUTPUT"
+
+          if [[ "$observed_status" != "200" ]]; then
+            printf 'alert_kind=health-check-failure\n' >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+
+          if [[ "$contract_ok" != "true" ]]; then
+            printf 'alert_kind=health-contract-failure\n' >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+
+          if [[ "$CONTROLLED_FAILURE" == "true" ]]; then
+            printf 'alert_kind=controlled-drill\n' >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+
+          printf 'alert_kind=none\n' >> "$GITHUB_OUTPUT"
+
+      - name: Create or update alert issue
+        id: alert
+        if: steps.health.outcome == 'failure'
+        env:
+          ALERT_KIND: ${{ steps.health.outputs.alert_kind }}
+          CONTRACT_OK: ${{ steps.health.outputs.contract_ok }}
+          GH_TOKEN: ${{ github.token }}
+          OBSERVED_STATUS: ${{ steps.health.outputs.observed_status }}
+          RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SOURCE_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          drill_classified="false"
+          if [[ "$ALERT_KIND" == "controlled-drill" ]]; then
+            drill_classified="true"
+            title="[runtime-alert][controlled-drill][run-$GITHUB_RUN_ID] Production health check"
+          else
+            title="[runtime-alert] Production /api health check failed"
+          fi
+          body_file="$(mktemp)"
+          trap 'rm -f "$body_file"' EXIT
+          observed_at="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+
+          {
+            printf '%s\n\n' 'This is an automated runtime health alert.'
+            printf '%s\n' "- Alert kind: \`$ALERT_KIND\`"
+            printf '%s\n' "- Controlled drill classified: \`$drill_classified\`"
+            printf '%s\n' "- Observed HTTP status: \`$OBSERVED_STATUS\`"
+            printf '%s\n' "- Exact health contract matched: \`$CONTRACT_OK\`"
+            printf '%s\n' "- Target: \`$HEALTH_URL\`"
+            printf '%s\n' "- Observed at: \`$observed_at\`"
+            printf '%s\n' "- Workflow source commit: \`$SOURCE_SHA\`"
+            printf '%s\n' "- Workflow run: $RUN_URL"
+            if [[ "$ALERT_KIND" == "controlled-drill" ]]; then
+              printf '\n%s\n' 'The live endpoint was checked before the controlled failure. This drill issue does not claim that production was unavailable.'
+            fi
+          } > "$body_file"
+
+          existing_issue=""
+          if [[ "$ALERT_KIND" != "controlled-drill" ]]; then
+            existing_issue="$(
+              gh api \
+                --paginate \
+                --slurp \
+                "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" \
+                | jq \
+                  --raw-output \
+                  --arg title "$title" \
+                  'first(.[][] | select((.pull_request? == null) and .title == $title) | .number) // empty'
+            )"
+          fi
+
+          if [[ -n "$existing_issue" ]]; then
+            gh issue comment \
+              "$existing_issue" \
+              --repo "$GITHUB_REPOSITORY" \
+              --body-file "$body_file"
+            printf 'issue_number=%s\n' "$existing_issue" >> "$GITHUB_OUTPUT"
+          else
+            issue_url="$(
+              gh issue create \
+                --repo "$GITHUB_REPOSITORY" \
+                --title "$title" \
+                --body-file "$body_file"
+            )"
+            printf 'issue_url=%s\n' "$issue_url" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Keep the failed check visible after alert delivery
+        if: steps.health.outcome == 'failure'
+        shell: bash
+        run: |
+          printf '%s\n' 'Health check failed or a controlled drill was requested; alert delivery was attempted.'
+          exit 1
