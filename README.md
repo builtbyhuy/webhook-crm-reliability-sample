@@ -66,6 +66,11 @@ raw local JSON bytes + HMAC-SHA256 signature
 - A separately authenticated Vercel Cron route emits one daily, side-effect-free
   runtime heartbeat. It is synthetic monitoring—not customer traffic, uptime,
   alert-response, adoption, or CRM-delivery evidence.
+- One distinct authenticated production heartbeat was observed inside the
+  registered daily schedule window after the operator smoke, without another
+  operator trigger from this audit. The timing and configuration support
+  scheduler attribution, but the runtime log does not expose cryptographic
+  caller identity. See [`docs/RUNTIME_EVIDENCE.md`](docs/RUNTIME_EVIDENCE.md).
 
 ## Quick start
 
