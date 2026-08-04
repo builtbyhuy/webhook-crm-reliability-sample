@@ -10,6 +10,13 @@ identity, classify simulated CRM responses, and leave an inspectable audit trail
 without making an outbound network request. It runs as both a local CLI and an
 HMAC-protected preview API.
 
+[Deployed API](https://webhook-crm-reliability-sample.vercel.app/api) ·
+[Verification and handoff](docs/VERIFICATION.md) ·
+[Production gaps](docs/PRODUCTION_GAPS.md)
+
+`GET /api` is the public health route. `POST /api` requires a private HMAC
+signing secret; no production credential or payload belongs in this sample.
+
 ## Buyer, hard part, and operator recovery
 
 The intended reviewer is a SaaS or agency engineer, technical lead, or operations
