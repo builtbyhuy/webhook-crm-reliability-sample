@@ -30,7 +30,7 @@ jobs:
           check-latest: false
 
       - name: Compile
-        run: python -m compileall -q demo.py reliability.py tests
+        run: python -m compileall -q api web_api.py demo.py reliability.py tests
 
       - name: Run contract suite
         run: python -m unittest discover -s tests -v

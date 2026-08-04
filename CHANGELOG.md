@@ -7,6 +7,20 @@ All notable changes to this independent technical sample are documented here.
 > fresh setup plus public/default-branch inspection; the simulated CRM boundary
 > remains explicit after any release.
 
+## Unreleased
+
+### Added
+
+- A dependency-free Vercel preview API with fail-closed HMAC authentication,
+  bounded request/query inputs, security headers, and payload-free structured
+  runtime logs.
+- API regression coverage and reviewer reproduction/handoff documentation.
+
+### Clarified
+
+- The preview ledger is scoped to one request and is not evidence of durable
+  cross-invocation idempotency, CRM delivery, alerting, or a production SLO.
+
 ## 0.2.0 — 2026-07-22
 
 ### Added

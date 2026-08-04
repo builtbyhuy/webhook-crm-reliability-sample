@@ -1,12 +1,13 @@
 # Production gaps
 
-This repository is evidence of local engineering decisions, not a deployable
-webhook service. A real integration needs the following work after inspecting the
-actual source and CRM contracts.
+This repository includes a deployable dry-run ingress, but it is not a production
+webhook-to-CRM service. A real integration needs the following work after
+inspecting the actual source and CRM contracts.
 
 ## Ingress and authenticity
 
-- Accept HTTPS requests through a hardened server or managed gateway.
+- Replace the preview ingress with an approved hardened gateway and documented
+  ownership, abuse controls, and availability target.
 - Match the provider's exact signature header, canonicalization, timestamp, and
   secret-rotation rules.
 - Enforce freshness to reduce signed-payload replay; event idempotency alone is
@@ -46,8 +47,9 @@ actual source and CRM contracts.
 
 ## Operations
 
-- Emit metrics, structured logs, traces, alerts, and queue-depth signals without
-  exposing payloads or secrets.
+- Extend the preview's payload-free structured request logs with reviewed
+  metrics, traces, alerts, and queue-depth signals without exposing payloads or
+  secrets.
 - Define service ownership, on-call response, replay approval, incident handling,
   reconciliation, and rollback.
 - Load-test expected bursts and failure storms.
